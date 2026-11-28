@@ -584,13 +584,16 @@
     otaFlow(h, f.name, f.size);
   };
   /* HTML recibido desde «Compartir» o «Abrir con» */
-  async function otaShared() {
+  var shBusy = false, shTry = 0, shGot = false;
+  async function otaSharedOnce() {
     var SF = pl("SaveFile");
-    if (!SF || !SF.getShared) { window.MN_SHDBG = "este APK no trae la función de recibir archivos"; return; }
+    if (!SF || !SF.getShared) { window.MN_SHDBG = "este APK no trae la función de recibir archivos"; return true; }
     try {
       var r = await SF.getShared();
+      if (!(r && r.html) && shGot) return true; /* no pisar el diagnóstico de un archivo ya recibido */
       window.MN_SHDBG = (r && r.html ? "archivo recibido · " : "ningún archivo pendiente · ") + ((r && r.dbg) || "Android no entregó datos");
       if (r && r.html) {
+        shGot = true;
         var nm = r.name || "archivo", t = String(r.html).replace(/^\uFEFF/, "").trimStart();
         if (/\.json$/i.test(nm) || (t.charAt(0) === "{" && !/<html|<!doctype/i.test(t.slice(0, 300)))) {
           /* copia de respaldo: se restaura con el mismo flujo de «Restaurar copia» */
@@ -600,9 +603,19 @@
           } else otaMsg("La app aún no está lista; vuelve a abrir el archivo.", false);
         } else otaFlow(r.html, nm, r.html.length);
       }
-    } catch (e) { window.MN_SHDBG = "error: " + ((e && e.message) || e); }
+      return !!(r && r.html);
+    } catch (e) { window.MN_SHDBG = "error: " + ((e && e.message) || e); return false; }
   }
-  window.addEventListener("mnshared", otaShared);
+  /* Si Android aún no entregó el archivo (copias grandes, celular lento), se vuelve a preguntar unas veces */
+  async function otaShared() {
+    if (shBusy) return;
+    shBusy = true;
+    var got = false;
+    try { got = await otaSharedOnce(); } finally { shBusy = false; }
+    if (!got && shTry < 5) { shTry++; setTimeout(otaShared, 1200 * shTry); }
+  }
+  window.addEventListener("mnshared", function () { shTry = 0; shGot = false; otaShared(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { shTry = 3; otaShared(); } });
   setTimeout(otaShared, 1800);
   window.NATIVE.otaOff = async function () {
     if (!confirm("¿Volver a la versión de fábrica? Los datos se conservan.")) return;
