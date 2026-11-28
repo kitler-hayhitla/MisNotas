@@ -1,6 +1,6 @@
 /* native.js - capa nativa de Mis notas (Capacitor). Se carga DESPUÉS de la app.
    En navegador normal no hace nada; solo actúa dentro de la app instalada.
-   Esta versión acelera adjuntos, respaldo y compartir (ver bloque «Optimización» más abajo). */
+   MN_V216: avisos rediseñados (estilos rápidos + una fila por aviso, siempre visibles) y nuevo aviso «Antes de cerrar» para pendientes con hora de cierre. */
 (function () {
   var C = window.Capacitor;
   if (!C || !C.isNativePlatform || !C.isNativePlatform()) return;
@@ -15,24 +15,25 @@
   /* da = días antes del pendiente (0 = sin aviso previo), ha = hora de ese aviso;
      hd = hora del aviso el mismo día (-1 = sin aviso ese día);
      mp = minutos antes de la hora de apertura del pendiente (0 = sin aviso; solo si el pendiente tiene hora de apertura);
-     cu = modo «Personalizado» elegido a mano (muestra todos los ajustes) */
-  var KEY = "notas_native", NP = { pen: true, cla: true, min: 15, da: 1, ha: 18, hd: 7, mp: 15, cu: false };
+     mc = minutos antes de la hora de cierre del pendiente (0 = sin aviso; solo si el pendiente tiene hora de cierre) */
+  var KEY = "notas_native", MC = [0, 15, 30, 60, 120, 180], NP = { pen: true, cla: true, min: 15, da: 1, ha: 18, hd: 7, mp: 15, mc: 30 };
   function inR(v, a, b) { return typeof v === "number" && v >= a && v <= b && v === Math.floor(v); }
   try {
     var r = JSON.parse(localStorage.getItem(KEY) || "null");
     if (r) {
       NP.pen = r.pen !== false;
       NP.cla = r.cla !== false;
-      NP.cu = r.cu === true; /* true = el usuario eligió «Personalizado» */
       if ([5, 10, 15, 30, 60].indexOf(r.min) >= 0) NP.min = r.min;
       if (inR(r.da, 0, 7)) NP.da = r.da;
       if (inR(r.ha, 0, 23)) NP.ha = r.ha;
       if (inR(r.hd, -1, 23)) NP.hd = r.hd;
       if ([0, 5, 10, 15, 30, 60].indexOf(r.mp) >= 0) NP.mp = r.mp;
+      if (MC.indexOf(r.mc) >= 0) NP.mc = r.mc;
     }
   } catch (e) {}
   function saveNP() { try { localStorage.setItem(KEY, JSON.stringify(NP)); } catch (e) {} }
   function h12(h) { return (h % 12 || 12) + ":00 " + (h < 12 ? "am" : "pm"); }
+  function fmin(m) { return m < 60 ? m + " min" : m === 60 ? "1 hora" : (m / 60) + " horas"; }
 
   /* ---------- Construir los avisos desde los datos de la app ---------- */
   var MAXN = 60; /* iOS permite 64 pendientes; Android muchos más */
@@ -71,6 +72,11 @@
             if (NP.mp > 0 && typeof t.ha === "number" && typeof t.hb === "number" && t.hb > t.ha) { /* aviso X minutos antes de que abra */
               var ap = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, t.ha - NP.mp).getTime();
               if (ap > now + 10000) ev.push({ at: ap, title: "Abre en " + NP.mp + " min: " + t.n, body: sb.name + " · abre a las " + hrT(t.ha) });
+            }
+            /* aviso X minutos antes de que cierre; si el pendiente tiene apertura y ese momento cae antes de que abra, se omite (ya avisa «Antes de abrir») */
+            if (NP.mc > 0 && typeof t.hb === "number" && t.hb > 0 && (typeof t.ha !== "number" || t.hb - NP.mc >= t.ha)) {
+              var cr = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, t.hb - NP.mc).getTime();
+              if (cr > now + 10000) ev.push({ at: cr, title: "Cierra en " + fmin(NP.mc) + ": " + t.n, body: sb.name + " · cierra a las " + hrT(t.hb) });
             }
             if (t.k) { /* pendiente ligado a una clase: aviso antes de que empiece */
               var cb = (sm.hor || []).filter(function (b) { return b.id === t.k; })[0];
@@ -145,83 +151,69 @@
     for (var h = 0; h < 24; h++) s += opt(h, h12(h), sel === h);
     return s;
   }
-  /* Panel de avisos: interruptores de Pendientes y Clases, tres perfiles de frecuencia y «Personalizado», que muestra una fila por ajuste (etiqueta a la izquierda, selector a la derecha) */
   var SW = ' style="width:100%"', SN = ' style="width:auto;min-width:150px;max-width:100%"';
+  /* Estilos rápidos: rellenan los avisos de pendientes de una sola vez; después se puede ajustar cada uno */
   var PRF = {
-    t: { n: "Tranquilo", da: 0, ha: 18, hd: 7, mp: 0, min: 15 },
-    e: { n: "Equilibrado", da: 1, ha: 18, hd: 7, mp: 15, min: 15 },
-    i: { n: "Insistente", da: 2, ha: 18, hd: 7, mp: 30, min: 15 }
+    t: { n: "Tranquilo", d: "Solo el mismo día.", da: 0, ha: 18, hd: 7, mp: 0, mc: 0 },
+    e: { n: "Equilibrado", d: "1 día antes, el mismo día y poco antes de abrir y de cerrar.", da: 1, ha: 18, hd: 7, mp: 15, mc: 30 },
+    i: { n: "Insistente", d: "2 días antes, el mismo día y más avisos antes de abrir y de cerrar.", da: 2, ha: 18, hd: 7, mp: 30, mc: 60 }
   };
+  function perfil() {
+    for (var k in PRF) {
+      var p = PRF[k];
+      if (p.da === NP.da && (p.da === 0 || p.ha === NP.ha) && p.hd === NP.hd && p.mp === NP.mp && p.mc === NP.mc) return k;
+    }
+    return "";
+  }
   function fila(lbl, inner) {
     return '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0"><span style="flex:1;min-width:0;font-size:.9rem;line-height:1.25">' + lbl + '</span><span style="flex:0 0 auto">' + inner + '</span></div>';
   }
-  function bloque(sw, filas) {
-    return '<div style="margin:2px 0 14px">' + sw + (filas ? '<div style="padding:2px 4px 0">' + filas + '</div>' : '') + '</div>';
-  }
+  function nota(t) { return '<span class="mu" style="display:block;font-size:.76rem;line-height:1.3">' + t + '</span>'; }
   function selMin() {
     return '<select' + SN + ' aria-label="Minutos de anticipación" onchange="NATIVE.min(this.value)">' +
       [5, 10, 15, 30, 60].map(function (m) { return opt(m, m + " min antes", NP.min === m); }).join("") + '</select>';
   }
-  /* ¿Hay algún pendiente con hora de apertura? Solo entonces tiene sentido el aviso «Antes de la apertura» */
-  function hayAp() {
-    try {
-      return DB.sems.some(function (sm) {
-        return sm.subs.some(function (sb) {
-          return sb.todos.some(function (t) { return !t.x && t.d && typeof t.ha === "number" && typeof t.hb === "number" && t.hb > t.ha; });
-        });
-      });
-    } catch (e) { return false; }
+  function chip(k) {
+    var on = perfil() === k;
+    return '<button type="button" class="ch' + (on ? ' on' : '') + '" role="radio" aria-checked="' + on + '" onclick="NATIVE.perfil(\'' + k + '\')" style="text-align:center;padding:6px 4px">' + PRF[k].n + '</button>';
   }
-  function partes(p, ap, conHora) {
-    var a = [];
-    if (p.da > 0) a.push((p.da === 1 ? "1 día antes" : p.da + " días antes") + (conHora ? " a las " + h12(p.ha) : ""));
-    if (p.hd >= 0) a.push("el mismo día" + (conHora ? " a las " + h12(p.hd) : ""));
-    if (p.mp > 0 && ap) a.push(p.mp + " min antes de que abra");
-    return a;
-  }
-  function une(a) { return a.length > 1 ? a.slice(0, -1).join(", ") + " y " + a[a.length - 1] : (a[0] || "sin avisos"); }
-  function descPerfil(p, ap) {
-    var a = partes(p, ap, false);
-    if (a.length === 1) return "Solo " + a[0];
-    var t = une(a);
-    return t.charAt(0).toUpperCase() + t.slice(1);
-  }
-  function perfil() {
-    if (NP.cu) return "c";
-    for (var k in PRF) { var p = PRF[k]; if (p.da === NP.da && p.ha === NP.ha && p.hd === NP.hd && p.mp === NP.mp) return k; }
-    return "c";
-  }
-  function filaPerfil(k, nom, desc, sel) {
-    return '<button type="button" role="radio" aria-checked="' + sel + '" onclick="NATIVE.perfil(\'' + k + '\')" style="display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:9px 4px;background:none;border:0;border-top:1px solid var(--bd);color:inherit;font:inherit;cursor:pointer">' +
-      '<span style="flex:1;min-width:0"><span style="display:block;font-size:.92rem;font-weight:600">' + nom + '</span><span class="mu" style="display:block;font-size:.8rem;line-height:1.3">' + desc + '</span></span>' +
-      '<span aria-hidden="true" style="flex:0 0 auto;width:18px;height:18px;border-radius:50%;border:2px solid var(--ink);box-sizing:border-box;' + (sel ? 'background:radial-gradient(circle,var(--ink) 0 42%,transparent 48%)' : '') + '"></span></button>';
-  }
-  function pendFilas(ap) {
+  /* Una fila por aviso, siempre visibles, en el orden en que ocurren: días antes, el mismo día, antes de abrir y antes de cerrar */
+  function pendFilas() {
     var dias = opt(0, "No avisar", NP.da === 0), n;
     for (n = 1; n <= 7; n++) dias += opt(n, n === 1 ? "1 día antes" : n + " días antes", NP.da === n);
-    return fila("Aviso previo", '<select' + SN + ' aria-label="Días de anticipación" onchange="NATIVE.cfg(\'da\',this.value)">' + dias + '</select>') +
-      (NP.da > 0 ? fila("Hora del aviso previo", '<select' + SN + ' aria-label="Hora del aviso previo" onchange="NATIVE.cfg(\'ha\',this.value)">' + hrOpts(NP.ha, false) + '</select>') : '') +
+    return fila("Con días de anticipación", '<select' + SN + ' aria-label="Días de anticipación" onchange="NATIVE.cfg(\'da\',this.value)">' + dias + '</select>') +
+      (NP.da > 0 ? fila("A qué hora", '<select' + SN + ' aria-label="Hora del aviso con anticipación" onchange="NATIVE.cfg(\'ha\',this.value)">' + hrOpts(NP.ha, false) + '</select>') : '') +
       fila("El mismo día", '<select' + SN + ' aria-label="Hora del aviso del mismo día" onchange="NATIVE.cfg(\'hd\',this.value)">' + hrOpts(NP.hd, true) + '</select>') +
-      (ap ? fila('Antes de la apertura<span class="mu" style="display:block;font-size:.76rem;line-height:1.3">Para pendientes con hora de apertura</span>', '<select' + SN + ' aria-label="Minutos antes de la hora de apertura" onchange="NATIVE.cfg(\'mp\',this.value)">' + opt(0, "No avisar", NP.mp === 0) + [5, 10, 15, 30, 60].map(function (m) { return opt(m, m + " min antes", NP.mp === m); }).join("") + '</select>') : '') +
-      (NP.cla ? "" : fila("Pendiente de una clase", selMin())); /* si Clases está apagado, este ajuste vive aquí */
+      fila('Antes de que abra' + nota('Para pendientes con hora de apertura'), '<select' + SN + ' aria-label="Minutos antes de la hora de apertura" onchange="NATIVE.cfg(\'mp\',this.value)">' + opt(0, "No avisar", NP.mp === 0) + [5, 10, 15, 30, 60].map(function (m) { return opt(m, m + " min antes", NP.mp === m); }).join("") + '</select>') +
+      fila('Antes de que cierre' + nota('Para pendientes con hora de cierre'), '<select' + SN + ' aria-label="Tiempo antes de la hora de cierre" onchange="NATIVE.cfg(\'mc\',this.value)">' + opt(0, "No avisar", NP.mc === 0) + MC.slice(1).map(function (m) { return opt(m, fmin(m) + " antes", NP.mc === m); }).join("") + '</select>') +
+      (NP.cla ? "" : fila('Pendiente de una clase' + nota('Antes de que empiece la clase'), selMin())); /* si Clases está apagado, este ajuste vive aquí */
+  }
+  /* Vista previa: los próximos avisos que quedaron programados con los ajustes actuales */
+  function proximos() {
+    if (window.TG) return "";
+    var L = [];
+    try { L = build().filter(function (n) { return n.schedule && n.schedule.at; }).slice(0, 4); } catch (e) {}
+    var h = '<div class="mu" style="font-size:.8rem;margin:10px 4px 2px">Próximos avisos</div>';
+    if (!L.length) return h + '<p class="mu" style="margin:2px 4px 10px;font-size:.82rem;line-height:1.4">Ninguno por ahora. Aparecen al registrar pendientes con fecha.</p>';
+    return h + '<div style="margin:0 4px 10px">' + L.map(function (n) {
+      var w = n.schedule.at.toLocaleString("es", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+      return '<div style="padding:5px 0;border-top:1px solid var(--bd)"><div style="font-size:.88rem;font-weight:600;overflow-wrap:anywhere">' + esc(n.title) + '</div><div class="mu" style="font-size:.78rem;overflow-wrap:anywhere">' + esc(w) + ' · ' + esc(n.body) + '</div></div>';
+    }).join("") + '</div>';
   }
   function card() {
-    var ap = hayAp(), pf = perfil(), h = '', fp = '', rp = '', rc = '';
+    var pf = perfil(), p = '', c = '';
     if (NP.pen) {
-      h = '<div role="radiogroup" aria-label="Frecuencia de los avisos de pendientes" style="margin:0 0 6px"><div class="mu" style="font-size:.8rem;margin:0 4px 4px">Frecuencia de los pendientes</div>';
-      for (var k in PRF) h += filaPerfil(k, PRF[k].n, descPerfil(PRF[k], ap), pf === k);
-      h += filaPerfil("c", "Personalizado", "Elige cada aviso a tu manera", pf === "c") + '</div>';
-      if (pf === "c") fp = '<div style="padding:2px 4px 0">' + pendFilas(ap) + '</div>';
-      rp = '<p class="mu" style="margin:8px 4px 12px;font-size:.82rem;line-height:1.4">Pendientes: ' + une(partes(NP, ap, true)) + '.</p>';
+      p = '<div role="radiogroup" aria-label="Estilo de avisos de pendientes" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 4px">' + chip("t") + chip("e") + chip("i") + '</div>' +
+        '<p class="mu" style="margin:0 4px 6px;font-size:.8rem;line-height:1.35">' + (pf ? PRF[pf].d : "Ajuste personalizado.") + '</p>' +
+        '<div style="padding:0 4px">' + pendFilas() + '</div>' + proximos();
     }
     if (NP.cla) {
-      rc = '<div style="padding:2px 4px 0">' + fila("Clases: avisar con", selMin()) + '</div>' +
-        '<p class="mu" style="margin:8px 4px 12px;font-size:.82rem;line-height:1.4">Clases: ' + NP.min + ' min antes de empezar.</p>';
+      c = '<div style="padding:0 4px">' + fila('Avisar con' + nota('Antes de que empiece la clase, y de los pendientes ligados a ella'), selMin()) + '</div>';
     }
     return '<details class="card cp"' + AJD("n") + '><summary>Avisos</summary>' +
-      bloque(tg("pen", "Pendientes", NP.pen), "") + h + fp + rp +
-      bloque(tg("cla", "Clases", NP.cla), "") + rc +
-      '<button class="g"' + SW + ' onclick="NATIVE.test()">Probar aviso</button></details>';
+      '<div style="margin:2px 0 0">' + tg("pen", "Pendientes", NP.pen) + '</div>' + p +
+      '<div style="margin:10px 0 0">' + tg("cla", "Clases", NP.cla) + '</div>' + c +
+      '<button class="g" style="width:100%;margin-top:12px" onclick="NATIVE.test()">Probar aviso</button></details>';
   }
   /* Avisos va al final del grupo «App» (antes de «Datos»); Actualizar app, al final de «Ayuda» */
   if (typeof vAjOrig === "function") window.vAj = function () {
@@ -235,12 +227,9 @@
     set: function (k) { NP[k] = !NP[k]; saveNP(); render(); sched(true); },
     min: function (m) { m = parseInt(m, 10); if ([5, 10, 15, 30, 60].indexOf(m) < 0) return; NP.min = m; saveNP(); render(); sched(true); },
     perfil: function (k) {
-      if (k === "c") NP.cu = true;
-      else {
-        var p = PRF[k];
-        if (!p) return;
-        NP.da = p.da; NP.ha = p.ha; NP.hd = p.hd; NP.mp = p.mp; NP.cu = false;
-      }
+      var p = PRF[k];
+      if (!p) return;
+      NP.da = p.da; NP.ha = p.ha; NP.hd = p.hd; NP.mp = p.mp; NP.mc = p.mc;
       saveNP(); render(); sched(true);
     },
     cfg: function (k, v) {
@@ -250,8 +239,8 @@
       else if (k === "ha" && inR(v, 0, 23)) NP.ha = v;
       else if (k === "hd" && inR(v, -1, 23)) NP.hd = v;
       else if (k === "mp" && [0, 5, 10, 15, 30, 60].indexOf(v) >= 0) NP.mp = v;
+      else if (k === "mc" && MC.indexOf(v) >= 0) NP.mc = v;
       else return;
-      NP.cu = true; /* tocar un ajuste a mano deja el modo Personalizado para que las filas no desaparezcan */
       saveNP(); render(); sched(true);
     },
     test: async function () {
