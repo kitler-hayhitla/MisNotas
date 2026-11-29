@@ -12,6 +12,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 
 public class MainActivity extends BridgeActivity {
+    /* HTML de actualización: máx. 4 MB (la app también lo rechaza por encima de eso).
+       Copias de respaldo (.json): pueden llevar adjuntos en base64 y pasar de 5 MB, así que se permite más. */
+    private static final int MAX_HTML = 4000000;
+    private static final int MAX_JSON = 40000000;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SaveFilePlugin.class);
@@ -46,6 +51,7 @@ public class MainActivity extends BridgeActivity {
             uri = intent.getData();
         }
         if (uri == null) {
+            SaveFilePlugin.dbg = "intent sin archivo (" + accion + ")";
             return;
         }
         try {
@@ -59,6 +65,8 @@ public class MainActivity extends BridgeActivity {
                 }
             } catch (Exception ignorado) {
             }
+            /* El tope depende del tipo: los .json (respaldos) pueden ser mucho más grandes que un HTML */
+            int tope = nombre.toLowerCase().endsWith(".json") ? MAX_JSON : MAX_HTML;
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 byte[] buf = new byte[65536];
@@ -66,18 +74,21 @@ public class MainActivity extends BridgeActivity {
                 int total = 0;
                 while ((n = in.read(buf)) > 0) {
                     total += n;
-                    if (total > 4000000) {
+                    if (total > tope) {
+                        SaveFilePlugin.dbg = "descartado: «" + nombre + "» supera el tope de " + (tope / 1000000) + " MB";
                         return;
                     }
                     out.write(buf, 0, n);
                 }
             }
+            SaveFilePlugin.dbg = "leído «" + nombre + "» · " + out.size() + " bytes";
             SaveFilePlugin.pendingName = nombre;
             SaveFilePlugin.pendingHtml = out.toString("UTF-8");
             if (avisar && getBridge() != null) {
                 getBridge().triggerWindowJSEvent("mnshared");
             }
-        } catch (Exception ignorado) {
+        } catch (Exception e) {
+            SaveFilePlugin.dbg = "error al leer: " + e;
         }
     }
 }
