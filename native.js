@@ -598,8 +598,17 @@
         if (/\.json$/i.test(nm) || (t.charAt(0) === "{" && !/<html|<!doctype/i.test(t.slice(0, 300)))) {
           /* copia de respaldo: se restaura con el mismo flujo de «Restaurar copia» */
           if (typeof importData === "function") {
+            /* diagnóstico visible: en Inicio la app no muestra sus propios errores de «Restaurar copia» */
+            var jr = null, je = "";
+            try { jr = JSON.parse(t); } catch (e) { je = (e && e.message) || String(e); }
+            if (!jr) { alert("El respaldo «" + nm + "» llegó dañado o incompleto (recibí " + t.length + " caracteres). " + je.slice(0, 120)); return true; }
             try { importData({ target: { files: [new File([r.html], nm, { type: "application/json" })], value: "" } }); }
-            catch (e) { otaMsg("No se pudo abrir la copia de respaldo.", false); }
+            catch (e) { alert("No se pudo abrir la copia de respaldo: " + ((e && e.message) || e)); return true; }
+            setTimeout(function () {
+              var ov = document.getElementById("ov");
+              if (!ov || ov.style.display === "none")
+                alert("Leí «" + nm + "» (" + t.length + " caracteres, " + ((jr.sems && jr.sems.length) || 0) + " semestre(s)) pero la app no abrió el panel de restaurar. Avísame y lo reviso.");
+            }, 2500);
           } else otaMsg("La app aún no está lista; vuelve a abrir el archivo.", false);
         } else otaFlow(r.html, nm, r.html.length);
       }
