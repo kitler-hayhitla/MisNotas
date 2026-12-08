@@ -79,13 +79,3 @@ jobs:
           cp -r native-android/res/. $res/
           echo "íconos copiados:"; find $res -name 'ic_launcher*' | sort
       - run: npx cap sync android
-      - name: Usar la misma firma en cada compilación
-        run: mkdir -p ~/.android && cp debug.keystore ~/.android/debug.keystore
-      - name: Compilar
-        run: cd android && chmod +x gradlew && ./gradlew assembleDebug  
-      - name: Renombrar APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk kardex.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kardex
-          path: kardex.apk
