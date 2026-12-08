@@ -79,3 +79,21 @@ jobs:
           cp -r native-android/res/. $res/
           echo "íconos copiados:"; find $res -name 'ic_launcher*' | sort
       - run: npx cap sync android
+      - name: Nombre de la app
+        run: |
+          d=android/app/src/main
+          sed -i 's#<string name="app_name">[^<]*</string>#<string name="app_name">Kardex</string>#; s#<string name="title_activity_main">[^<]*</string>#<string name="title_activity_main">Kardex</string>#' $d/res/values/strings.xml
+          sed -i 's#android:label="[^"]*"#android:label="Kardex"#g' $d/AndroidManifest.xml
+          grep -n 'Kardex' $d/res/values/strings.xml $d/AndroidManifest.xml
+          echo "--- aún dice Mis notas en:"
+          grep -rn "Mis notas" $d --include=*.xml || true
+      - name: Usar la misma firma en cada compilación
+        run: mkdir -p ~/.android && cp debug.keystore ~/.android/debug.keystore
+      - name: Compilar
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - name: Renombrar APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk kardex.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kardex
+          path: kardex.apk
