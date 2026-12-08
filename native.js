@@ -1,4 +1,4 @@
-/* native.js - capa nativa de Mis notas (Capacitor). Se carga DESPUÉS de la app.
+/* native.js - capa nativa de Kardex (Capacitor). Se carga DESPUÉS de la app.
    En navegador normal no hace nada; solo actúa dentro de la app instalada.
    MN_V216: avisos rediseñados (estilos rápidos + una fila por aviso, siempre visibles) y nuevo aviso «Antes de cerrar» para pendientes con hora de cierre. */
 (function () {
@@ -11,7 +11,6 @@
      (drawable-DPI/ic_stat_notify.png = ícono blanco de la barra de estado; drawable-nodpi/ic_notify_large.png = logo grande). */
   function brand(n) { n.smallIcon = "ic_stat_notify"; n.largeIcon = "ic_notify_large"; n.iconColor = "#4AA8FF"; return n; }
 
-  /* ---------- Preferencias de avisos ---------- */
   /* da = días antes del pendiente (0 = sin aviso previo), ha = hora de ese aviso;
      hd = hora del aviso el mismo día (-1 = sin aviso ese día);
      mp = minutos antes de la hora de apertura del pendiente (0 = sin aviso; solo si el pendiente tiene hora de apertura);
@@ -35,23 +34,56 @@
   function h12(h) { return (h % 12 || 12) + ":00 " + (h < 12 ? "am" : "pm"); }
   function fmin(m) { return m < 60 ? m + " min" : m === 60 ? "1 hora" : (m / 60) + " horas"; }
 
-  /* ---------- Construir los avisos desde los datos de la app ---------- */
   var MAXN = 60; /* iOS permite 64 pendientes; Android muchos más */
   function wd(d) { return d === 6 ? 1 : d + 2; } /* app: 0=Lun..6=Dom -> Capacitor: 1=Dom..7=Sáb */
 
   function build() {
     var out = [], now = Date.now(), ev = [];
 
+    /* Avisos de clase como fechas concretas para las próximas 4 semanas (ya no como repetición semanal).
+       Así el aviso de hoy, si ya pasó su hora, lo cubre el aviso inmediato y no se duplica. */
     if (NP.cla) {
-      (S.hor || []).forEach(function (b) {
-        var m = b.a - NP.min, d = b.d;
-        if (m < 0) { m += 1440; d = (d + 6) % 7; }
-        out.push({
-          title: b.n,
-          body: "Empieza a las " + hrT(b.a) + (b.r ? " · " + b.r : ""),
-          schedule: { on: { weekday: wd(d), hour: Math.floor(m / 60), minute: m % 60 }, allowWhileIdle: true },
-          channelId: "recordatorios"
+      var hoyI = new Date(), nC = 0;
+      hoyI.setHours(0, 0, 0, 0);
+      for (var k = 0; k < 28 && nC < 40; k++) {
+        var dayD = new Date(hoyI.getFullYear(), hoyI.getMonth(), hoyI.getDate() + k);
+        var dIdx = (dayD.getDay() + 6) % 7;
+        (S.hor || []).forEach(function (b) {
+          if (b.d !== dIdx || nC >= 40) return;
+          var rem = new Date(dayD.getFullYear(), dayD.getMonth(), dayD.getDate(), 0, b.a - NP.min).getTime();
+          if (rem <= now + 10000) return;
+          var sol = [];
+          S.subs.forEach(function (s) { s.todos.forEach(function (t) { if (!t.x && !t.d && t.k === b.id && t.kt === "s") sol.push(t.n); }); });
+          out.push({
+            title: b.n,
+            body: "Empieza a las " + hrT(b.a) + (b.r ? " · " + b.r : "") + (sol.length ? " · Llevar: " + sol.join(", ") : ""),
+            schedule: { at: new Date(rem), allowWhileIdle: true },
+            channelId: "recordatorios"
+          });
+          nC++;
         });
+      }
+    }
+
+    /* MN_V231: si la clase es hoy, todavía no empieza y ya pasó su hora de aviso, avisa de inmediato.
+       El aviso semanal de la clase no vuelve a sonar hasta la próxima semana. Se recuerda la hora
+       en localStorage para no repetirlo en cada reprogramación. */
+    if (NP.cla) {
+      var tdy = (new Date().getDay() + 6) % 7, ini = new Date();
+      ini.setHours(0, 0, 0, 0);
+      (S.hor || []).forEach(function (b) {
+        if (b.d !== tdy) return;
+        var sMs = ini.getTime() + b.a * 60000, rMs = sMs - NP.min * 60000;
+        if (!(sMs > now + 10000 && rMs <= now + 10000)) return;
+        var key = "mn_imm_" + b.id + "_" + ini.getTime(), at = 0;
+        try { at = +(localStorage.getItem(key) || 0); } catch (e) {}
+        if (!at) {
+          at = now + 10000;
+          try { localStorage.setItem(key, String(at)); } catch (e) {}
+        }
+        if (at <= now) return;
+        var mins = Math.max(1, Math.round((sMs - at) / 60000));
+        out.push({ title: "Empieza en " + mins + " min: " + b.n, body: "Empieza a las " + hrT(b.a) + (b.r ? " · " + b.r : ""), schedule: { at: new Date(at), allowWhileIdle: true }, channelId: "recordatorios" });
       });
     }
 
@@ -69,7 +101,7 @@
               var dia = new Date(d.getFullYear(), d.getMonth(), d.getDate(), NP.hd, 0).getTime();
               if (dia > now + 10000) ev.push({ at: dia, title: "Hoy: " + t.n, body: sb.name });
             }
-            if (NP.mp > 0 && typeof t.ha === "number" && typeof t.hb === "number" && t.hb > t.ha) { /* aviso X minutos antes de que abra */
+            if (NP.mp > 0 && typeof t.ha === "number" && typeof t.hb === "number" && t.hb > t.ha) {
               var ap = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, t.ha - NP.mp).getTime();
               if (ap > now + 10000) ev.push({ at: ap, title: "Abre en " + NP.mp + " min: " + t.n, body: sb.name + " · abre a las " + hrT(t.ha) });
             }
@@ -78,11 +110,11 @@
               var cr = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, t.hb - NP.mc).getTime();
               if (cr > now + 10000) ev.push({ at: cr, title: "Cierra en " + fmin(NP.mc) + ": " + t.n, body: sb.name + " · cierra a las " + hrT(t.hb) });
             }
-            if (t.k) { /* pendiente ligado a una clase: aviso antes de que empiece */
+            if (t.k) {
               var cb = (sm.hor || []).filter(function (b) { return b.id === t.k; })[0];
               if (cb) {
                 var cl = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, cb.a - NP.min).getTime();
-                if (cl > now + 10000) ev.push({ at: cl, title: "Para esta clase: " + t.n, body: cb.n + " · " + hrT(cb.a) + (cb.r ? " · " + cb.r : "") });
+                if (cl > now + 10000) ev.push({ at: cl, title: (t.kt === "s" ? "Solo en esta clase: " : "Entregar en esta clase: ") + t.n, body: cb.n + " · " + hrT(cb.a) + (cb.r ? " · " + cb.r : "") });
               }
             }
           });
@@ -98,7 +130,7 @@
     return out;
   }
 
-  /* ---------- Reprogramar todo (cancelar y volver a crear) ---------- */
+  function mnRep(msg, n) { try { localStorage.setItem("mn_rep", JSON.stringify({ t: Date.now(), m: msg, n: n || 0 })); } catch (e) {} }
   var busy = false, pend = false, pAsk = false;
   async function reprog(ask) {
     var LN = pl("LocalNotifications");
@@ -110,16 +142,18 @@
       var pd = await LN.getPending();
       if (pd.notifications && pd.notifications.length)
         await LN.cancel({ notifications: pd.notifications.map(function (n) { return { id: n.id }; }) });
-      if (!items.length) return;
+      if (!items.length) { mnRep("sin avisos", 0); return; }
       var pm = await LN.checkPermissions();
       if (pm.display === "prompt" || pm.display === "prompt-with-rationale") {
         if (!ask) return;
         pm = await LN.requestPermissions();
       }
-      if (pm.display !== "granted") return;
+      if (pm.display !== "granted") { mnRep("permiso: " + pm.display, 0); return; }
       try { await LN.createChannel({ id: "recordatorios", name: "Recordatorios", importance: 4 }); } catch (e) {}
       await LN.schedule({ notifications: items.map(brand) });
+      var pn = await LN.getPending(); mnRep("ok", pn && pn.notifications ? pn.notifications.length : -1);
     } catch (e) {
+      mnRep("error: " + ((e && e.message) || String(e)), 0);
     } finally {
       busy = false;
       if (pend) { pend = false; var a = pAsk; pAsk = false; reprog(a); }
@@ -132,7 +166,6 @@
     tmr = setTimeout(function () { reprog(!!ask); }, 800);
   }
 
-  /* Cada vez que la app guarda datos, se reprograman los avisos */
   var saveOrig = window.save;
   if (typeof saveOrig === "function") window.save = function () {
     var r0 = saveOrig.apply(this, arguments);
@@ -140,7 +173,6 @@
     return r0;
   };
 
-  /* ---------- Tarjeta «Avisos» en Ajustes ---------- */
   var vAjOrig = window.vAj;
   function tg(k, l, on) {
     return '<button type="button" class="tgl" role="switch" aria-checked="' + on + '" onclick="NATIVE.set(\'' + k + '\')"><span class="tgt" style="min-width:0;flex:1">' + l + '</span><span class="tgk" aria-hidden="true"></span></button>';
@@ -152,7 +184,6 @@
     return s;
   }
   var SW = ' style="width:100%"', SN = ' style="width:auto;min-width:150px;max-width:100%"';
-  /* Estilos rápidos: rellenan los avisos de pendientes de una sola vez; después se puede ajustar cada uno */
   var PRF = {
     t: { n: "Tranquilo", d: "Solo el mismo día.", da: 0, ha: 18, hd: 7, mp: 0, mc: 0 },
     e: { n: "Equilibrado", d: "1 día antes, el mismo día y poco antes de abrir y de cerrar.", da: 1, ha: 18, hd: 7, mp: 15, mc: 30 },
@@ -177,7 +208,6 @@
     var on = perfil() === k;
     return '<button type="button" class="ch' + (on ? ' on' : '') + '" role="radio" aria-checked="' + on + '" onclick="NATIVE.perfil(\'' + k + '\')" style="text-align:center;padding:6px 4px">' + PRF[k].n + '</button>';
   }
-  /* Una fila por aviso, siempre visibles, en el orden en que ocurren: días antes, el mismo día, antes de abrir y antes de cerrar */
   function pendFilas() {
     var dias = opt(0, "No avisar", NP.da === 0), n;
     for (n = 1; n <= 7; n++) dias += opt(n, n === 1 ? "1 día antes" : n + " días antes", NP.da === n);
@@ -186,36 +216,89 @@
       fila("El mismo día", '<select' + SN + ' aria-label="Hora del aviso del mismo día" onchange="NATIVE.cfg(\'hd\',this.value)">' + hrOpts(NP.hd, true) + '</select>') +
       fila('Antes de que abra' + nota('Para pendientes con hora de apertura'), '<select' + SN + ' aria-label="Minutos antes de la hora de apertura" onchange="NATIVE.cfg(\'mp\',this.value)">' + opt(0, "No avisar", NP.mp === 0) + [5, 10, 15, 30, 60].map(function (m) { return opt(m, m + " min antes", NP.mp === m); }).join("") + '</select>') +
       fila('Antes de que cierre' + nota('Para pendientes con hora de cierre'), '<select' + SN + ' aria-label="Tiempo antes de la hora de cierre" onchange="NATIVE.cfg(\'mc\',this.value)">' + opt(0, "No avisar", NP.mc === 0) + MC.slice(1).map(function (m) { return opt(m, fmin(m) + " antes", NP.mc === m); }).join("") + '</select>') +
-      (NP.cla ? "" : fila('Pendiente de una clase' + nota('Antes de que empiece la clase'), selMin())); /* si Clases está apagado, este ajuste vive aquí */
+      (NP.cla ? "" : fila('Pendiente de una clase' + nota('Antes de que empiece la clase'), selMin()));
   }
-  /* Vista previa: los próximos avisos que quedaron programados con los ajustes actuales */
+  function hm(d) { var h = d.getHours(), m = d.getMinutes(); return (h % 12 || 12) + ":" + (m < 10 ? "0" : "") + m + " " + (h < 12 ? "am" : "pm"); }
+  function falta(at) {
+    var ahora = new Date(), a = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate()).getTime(),
+      b = new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime(),
+      n = Math.round((b - a) / 864e5), min = Math.round((at - ahora) / 60000);
+    if (n === 0) return min < 60 ? "en " + Math.max(1, min) + " min" : "hoy";
+    return n === 1 ? "mañana" : "en " + n + " días";
+  }
+  function mnRpLine() {
+    var r = null; try { r = JSON.parse(localStorage.getItem("mn_rep") || "null"); } catch (e) {}
+    if (!r) return '<div class="mu" style="font-size:.78rem;margin-top:4px">Todavía no hay envíos registrados.</div>';
+    var txt = r.m === "ok" ? (r.n + " avisos programados en el sistema") : r.m;
+    return '<div class="mu" style="font-size:.78rem;margin-top:4px">Último envío ' + hm(new Date(r.t)) + ": " + esc(txt) + "</div>";
+  }
   function proximos() {
     if (window.TG) return "";
-    var L = [];
-    try { L = build().filter(function (n) { return n.schedule && n.schedule.at; }).slice(0, 4); } catch (e) {}
-    var h = '<div class="mu" style="font-size:.8rem;margin:10px 4px 2px">Próximos avisos</div>';
+    var A = [];
+    try { A = build().filter(function (n) { return n.schedule && n.schedule.at; }); } catch (e) {}
+    var L = A.slice(0, 5);
+    var h = '<div style="margin:16px 4px 4px"><div style="font-size:.95rem;font-weight:600">Próximos avisos</div><div class="mu" style="font-size:.78rem;line-height:1.35">Así te llegarán los siguientes, con los ajustes de arriba.</div>' + mnRpLine() + '</div>';
     if (!L.length) return h + '<p class="mu" style="margin:2px 4px 10px;font-size:.82rem;line-height:1.4">Ninguno por ahora. Aparecen al registrar pendientes con fecha.</p>';
     return h + '<div style="margin:0 4px 10px">' + L.map(function (n) {
-      var w = n.schedule.at.toLocaleString("es", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-      return '<div style="padding:5px 0;border-top:1px solid var(--bd)"><div style="font-size:.88rem;font-weight:600;overflow-wrap:anywhere">' + esc(n.title) + '</div><div class="mu" style="font-size:.78rem;overflow-wrap:anywhere">' + esc(w) + ' · ' + esc(n.body) + '</div></div>';
-    }).join("") + '</div>';
+      var at = n.schedule.at, dia = at.toLocaleDateString("es", { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+      dia = dia.charAt(0).toUpperCase() + dia.slice(1);
+      return '<div style="padding:8px 0;border-top:1px solid var(--bd)"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><span style="font-size:.9rem;font-weight:600">' + esc(dia) + ' · ' + hm(at) + '</span><span class="mu" style="font-size:.76rem;white-space:nowrap">' + falta(at) + '</span></div><div class="mu" style="font-size:.8rem;line-height:1.35;overflow-wrap:anywhere;margin-top:1px">«' + esc(n.title) + '» · ' + esc(n.body) + '</div></div>';
+    }).join("") + (A.length > L.length ? '<div class="mu" style="font-size:.78rem;padding-top:6px;border-top:1px solid var(--bd)">Y ' + (A.length - L.length) + ' más programados.</div>' : '') + '</div>';
   }
   function card() {
-    var pf = perfil(), p = '', c = '';
-    if (NP.pen) {
-      p = '<div role="radiogroup" aria-label="Estilo de avisos de pendientes" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0 4px">' + chip("t") + chip("e") + chip("i") + '</div>' +
-        '<p class="mu" style="margin:0 4px 6px;font-size:.8rem;line-height:1.35">' + (pf ? PRF[pf].d : "Ajuste personalizado.") + '</p>' +
-        '<div style="padding:0 4px">' + pendFilas() + '</div>' + proximos();
-    }
-    if (NP.cla) {
-      c = '<div style="padding:0 4px">' + fila('Avisar con' + nota('Antes de que empiece la clase, y de los pendientes ligados a ella'), selMin()) + '</div>';
-    }
-    return '<details class="card cp"' + AJD("n") + '><summary>Avisos</summary>' +
-      '<div style="margin:2px 0 0">' + tg("pen", "Pendientes", NP.pen) + '</div>' + p +
-      '<div style="margin:10px 0 0">' + tg("cla", "Clases", NP.cla) + '</div>' + c +
-      '<button class="g" style="width:100%;margin-top:12px" onclick="NATIVE.test()">Probar aviso</button></details>';
+    var on = !!(NP.pen || NP.cla), pf = perfil(), nx = null, dev = false;
+    try { dev = localStorage.getItem("mn_dev") === "1"; } catch (e) {}
+    try {
+      var its = build(), cands = [], now0 = new Date();
+      its.forEach(function (n) {
+        if (n.schedule && n.schedule.at) cands.push(new Date(n.schedule.at));
+        else if (n.schedule && n.schedule.on) {
+          var o = n.schedule.on, base = new Date(now0.getTime());
+          base.setHours(o.hour, o.minute, 0, 0);
+          for (var k = 0; k < 8; k++) {
+            var c = new Date(base.getTime() + k * 864e5);
+            if (c.getDay() === o.weekday - 1 && c > now0) { cands.push(c); break; }
+          }
+        }
+      });
+      cands.sort(function (x, y) { return x - y; });
+      nx = cands.length ? cands[0] : null;
+    } catch (e) {}
+    var sec = function (titulo, cuerpo) {
+      return '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--bd)"><div class="mu" style="font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px">' + titulo + "</div>" + cuerpo + "</div>";
+    };
+    var hero = '<button type="button" class="tgl" role="switch" aria-checked="' + on + '" onclick="NATIVE.master()" style="padding:14px;font-size:1rem;margin-top:8px"><span class="tgt" style="min-width:0;flex:1;font-weight:700">Avisos</span><span class="tgk" aria-hidden="true"></span></button>';
+    var proximo = on
+      ? (nx
+          ? '<div class="mu" style="font-size:.84rem;margin:8px 4px 0">Próximo: <b style="color:var(--tx)">' + esc(nx.toLocaleDateString("es", { weekday: "short", day: "numeric", month: "short" }).replace(",", "")) + " · " + hm(nx) + "</b> · " + falta(nx) + "</div>"
+          : '<div class="mu" style="font-size:.84rem;margin:8px 4px 0">Nada programado por ahora.</div>')
+      : "";
+    var clases = sec("Clases", tg("cla", "Clases", NP.cla) + (NP.cla ? '<div style="margin-top:6px">' + fila("Avisar antes de la clase", selMin()) + "</div>" : ""));
+    var estilos = '<div role="radiogroup" aria-label="Estilo de avisos de pendientes" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:6px 0 4px">' + chip("t") + chip("e") + chip("i") + "</div>" +
+      '<p class="mu" style="margin:0;font-size:.8rem;line-height:1.35">' + (pf ? PRF[pf].d : "Ajuste personalizado.") + "</p>";
+    var pendientes = sec("Pendientes", tg("pen", "Pendientes", NP.pen) + (NP.pen ? '<div style="margin-top:8px">' + estilos + "</div>" : ""));
+    var finos = on ? '<details' + AJD("p") + ' style="margin-top:14px"><summary class="mu" style="cursor:pointer;font-size:.86rem">Ajustes finos</summary><div style="margin-top:8px">' + pendFilas() + "</div></details>" : "";
+    return '<details class="card cp"' + AJD("n") + '><summary id="avt">Avisos</summary>' + hero + proximo +
+      (on ? clases + pendientes + finos : "") +
+      (dev ? mnRpLine() : "") +
+      '<button id="pbtn" class="g" style="width:100%;margin-top:14px" onclick="NATIVE.test()">Probar aviso</button></details>';
   }
-  /* Avisos va al final del grupo «App» (antes de «Datos»); Actualizar app, al final de «Ayuda» */
+  /* Diagnóstico oculto: mantener presionado «Avisos» 3 s en este teléfono */
+  document.addEventListener("pointerdown", function (e) {
+    var s = e.target.closest && e.target.closest("#pbtn");
+    if (!s) return;
+    var tm = setTimeout(function () {
+      try { localStorage.setItem("mn_dev", localStorage.getItem("mn_dev") === "1" ? "0" : "1"); } catch (x) {}
+      window.__dLP = Date.now(); stop(); render();
+    }, 2000);
+    function stop() { clearTimeout(tm); document.removeEventListener("pointerup", stop, true); document.removeEventListener("pointercancel", stop, true); }
+    document.addEventListener("pointerup", stop, true);
+    document.addEventListener("pointercancel", stop, true);
+  }, true);
+  /* Evita que la pulsación larga también ejecute «Probar aviso» */
+  document.addEventListener("click", function (e) {
+    if (Date.now() - (window.__dLP || 0) < 1500 && e.target.closest && e.target.closest("#pbtn")) { e.stopPropagation(); e.preventDefault(); }
+  }, true);
   if (typeof vAjOrig === "function") window.vAj = function () {
     var h = vAjOrig(), k = "<h2>Datos</h2>", i = h.indexOf(k);
     if (i >= 0) h = h.slice(0, i) + card() + h.slice(i);
@@ -224,6 +307,7 @@
   };
 
   window.NATIVE = {
+    master: function () { var on = !(NP.pen || NP.cla); NP.pen = on; NP.cla = on; saveNP(); render(); sched(true); },
     set: function (k) { NP[k] = !NP[k]; saveNP(); render(); sched(true); },
     min: function (m) { m = parseInt(m, 10); if ([5, 10, 15, 30, 60].indexOf(m) < 0) return; NP.min = m; saveNP(); render(); sched(true); },
     perfil: function (k) {
@@ -249,14 +333,13 @@
       try {
         var pm = await LN.checkPermissions();
         if (pm.display !== "granted") pm = await LN.requestPermissions();
-        if (pm.display !== "granted") { alert("Activar las notificaciones de Mis notas en los ajustes del teléfono."); return; }
+        if (pm.display !== "granted") { alert("Activar las notificaciones de Kardex en los ajustes del teléfono."); return; }
         try { await LN.createChannel({ id: "recordatorios", name: "Recordatorios", importance: 4 }); } catch (e) {}
-        await LN.schedule({ notifications: [brand({ id: 9999, title: "Mis notas", body: "Aviso de prueba.", channelId: "recordatorios" })] });
+        await LN.schedule({ notifications: [brand({ id: 9999, title: "Kardex", body: "Aviso de prueba.", channelId: "recordatorios" })] });
       } catch (e) { alert("No se pudo programar el aviso de prueba."); }
     }
   };
 
-  /* ---------- Aviso breve en pantalla («Preparando…») y base64 rápido ---------- */
   var tEl = null, tTm = 0;
   function toastOff() { clearTimeout(tTm); if (tEl) tEl.style.display = "none"; }
   function toast(msg, ms) {
@@ -273,7 +356,6 @@
       tTm = setTimeout(toastOff, ms || 60000);
     } catch (e) {}
   }
-  /* Blob o Uint8Array -> base64, con el codificador nativo del navegador (mucho más rápido que armar un texto a mano) */
   function toB64(x) {
     return new Promise(function (ok, no) {
       var rd = new FileReader();
@@ -283,9 +365,6 @@
     });
   }
 
-  /* ---------- Guardar en el teléfono (selector de archivos de Android); si no está, compartir ---------- */
-  /* Primero la hoja de compartir de Android (WhatsApp, Drive, correo, etc.; ahí también está «Guardar en archivos»).
-     Si no está disponible o falla, se usa el selector de archivos. Devuelve false si el usuario cancela. */
   async function toDevice(w, fn, mime) {
     var SF = pl("SaveFile"), SH = pl("Share");
     if (SH) {
@@ -294,7 +373,6 @@
         return true;
       } catch (e) {
         if (/cancel/i.test(String(e && (e.message || e)))) return false;
-        /* si falla compartir, se intenta el selector de archivos */
       }
     }
     if (SF) {
@@ -309,14 +387,12 @@
     if (await toDevice(w, fn, mime)) note("Listo: " + fn, true);
   };
 
-  /* ---------- Compartir / abrir cualquier archivo (adjuntos) ---------- */
   window.NATIVE.file = async function (fn, u8) {
     var FS = pl("Filesystem"), SH = pl("Share");
     var w = await FS.writeFile({ path: fn, data: await toB64(u8), directory: "CACHE" });
     await SH.share({ title: fn, url: w.uri, dialogTitle: "Guardar archivo" });
     note("Archivo listo: " + fn, true);
   };
-  /* Igual que file, pero recibe el Blob directo (sin pasar por arrayBuffer) */
   window.NATIVE.fileBlob = async function (fn, blob) {
     var FS = pl("Filesystem"), SH = pl("Share");
     toast("Preparando archivo…");
@@ -331,7 +407,6 @@
     }
   };
 
-  /* ---------- Botón «atrás» de Android ---------- */
   var AP = pl("App");
   if (AP) {
     AP.addListener("backButton", function () {
@@ -345,18 +420,16 @@
     AP.addListener("appStateChange", function (s) { if (s && s.isActive) { reprog(false); bars(); } });
   }
 
-  /* ---------- Respaldo nativo: guardar y compartir el archivo ---------- */
   window.exportData = async function () {
     var FS = pl("Filesystem");
     var fn = "mis-notas-respaldo.json";
     toast("Preparando copia…", 120000);
     try {
-      var j = await backupJSON(); /* incluye los archivos adjuntos */
+      var j = await backupJSON();
       var CH = 2097152, w;
       if (j.length <= CH) {
         w = await FS.writeFile({ path: fn, data: j, directory: "CACHE", encoding: "utf8" });
       } else {
-        /* Respaldo grande: se escribe en trozos de ~2 MB para no mandar todo de golpe por el puente de Capacitor */
         var i = 0, first = true;
         while (i < j.length) {
           var e2 = Math.min(j.length, i + CH), cc = j.charCodeAt(e2 - 1);
@@ -376,9 +449,7 @@
     }
   };
 
-  /* ---------- Optimización: adjuntos, respaldo y compartir ---------- */
   try {
-    /* Respaldo: los archivos adjuntos se leen en paralelo (antes, uno por uno) y el JSON va compacto */
     if (typeof window.backupJSON === "function" && typeof window.fRefs === "function" && typeof window.fGet === "function") {
       window.backupJSON = async function () {
         var o = { ver: 3, cur: S.id, sems: DB.sems }, F = {}, ids = Object.keys(fRefs()), n = 0, k = 0;
@@ -397,7 +468,6 @@
       };
     }
 
-    /* Adjuntar archivo / Tomar foto en Apuntes: las fotos grandes se reducen (como las evidencias) y se procesan 3 a la vez */
     if (typeof window.patAdd === "function" && typeof window.fPut === "function") {
       window.patAdd = async function (el) {
         var fs = Array.prototype.slice.call(el.files || []);
@@ -435,8 +505,6 @@
       };
     }
 
-    /* Evidencias (fotos): se leen a memoria antes de procesarlas (en el teléfono, las fotos del selector de Android a veces fallan si se procesan directo),
-       se procesan de a una en equipos con poca memoria, se reintenta una vez y el mensaje de error anterior se borra al empezar */
     if (typeof window.evAdd === "function" && typeof window.evPrep === "function" && typeof window.fPut === "function") {
       window.evAdd = async function (el) {
         var fs = Array.prototype.slice.call(el.files || []);
@@ -479,7 +547,6 @@
       };
     }
 
-    /* Abrir/compartir un adjunto: pasa el Blob directo al guardado (sin arrayBuffer ni bucle de texto) */
     if (typeof window.fOpen === "function" && typeof window.fGet === "function") {
       var fOpenOrig = window.fOpen;
       window.fOpen = async function (id) {
@@ -493,7 +560,6 @@
       };
     }
 
-    /* Compartir materia y exportar semestre: se avisa al instante que se está preparando */
     [["shareSub", "Preparando imagen…"], ["expSem", "Preparando archivo…"]].forEach(function (p) {
       var orig = window[p[0]];
       if (typeof orig !== "function") return;
@@ -505,7 +571,6 @@
     });
   } catch (e) {}
 
-  /* ---------- Actualizar la app desde un archivo HTML (sin reinstalar el APK) ---------- */
   function otaDb(mode, fn) {
     return new Promise(function (ok, no) {
       var q = indexedDB.open("mn_ota", 1);
@@ -526,7 +591,6 @@
     e.textContent = t;
     e.style.display = "block";
   }
-  /* Mismos ajustes que prepare.js: fuentes locales y native.js */
   function xform(h) {
     if (document.querySelector('link[href="fonts/fonts.css"]')) {
       var re = /<link rel="preconnect" href="https:\/\/fonts\.googleapis\.com">[\s\S]*?<\/noscript>/;
@@ -535,21 +599,21 @@
     }
     if (h.indexOf('<script src="native.js">') < 0) {
       var i = h.lastIndexOf("</body>");
-      h = h.slice(0, i) + '<script src="native.js"></script>\n' + h.slice(i);
+      h = h.slice(0, i) + '<script src="native.js"><\/script>\n' + h.slice(i);
     }
     return h;
   }
   function otaCard() {
-    var o = window.MN_OTA, pre = false;
-    try { pre = !!localStorage.getItem("mn_preota_data"); } catch (e) {}
+    var o = window.MN_OTA, pre = false, dev = false;
+    try { pre = !!localStorage.getItem("mn_preota_data"); dev = localStorage.getItem("mn_dev") === "1"; } catch (e) {}
     var st = o
       ? 'Instalada: <b>' + esc(o.name) + '</b> · ' + new Date(o.at).toLocaleString("es", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })
       : 'Usando la versión de fábrica (la del APK).';
     return '<details class="card cp"' + AJD("u") + '><summary>Actualizar app</summary>' +
       '<p class="mu" style="line-height:1.45">Instala una versión nueva desde un archivo HTML, sin reinstalar el APK. Los datos no se modifican.</p>' +
       '<p class="mu" style="margin-top:10px">' + st + '</p>' +
-      '<p class="mu" style="font-size:.75rem;opacity:.8;word-break:break-word">Arranque: ' + esc(timing()) + '</p>' +
-      '<p class="mu" style="font-size:.75rem;opacity:.8;word-break:break-word">Recepción de archivos: ' + esc(window.MN_SHDBG || "sin datos todavía") + '</p>' +
+      (dev ? '<p class="mu" style="font-size:.75rem;opacity:.8;word-break:break-word">Arranque: ' + esc(timing()) + '</p>' +
+      '<p class="mu" style="font-size:.75rem;opacity:.8;word-break:break-word">Recepción de archivos: ' + esc(window.MN_SHDBG || "sin datos todavía") + '</p>' : '') +
       '<div id="otam" class="msg no" style="display:none"></div>' +
       '<input type="file" id="otaf" accept=".html,.htm,text/html" style="display:none" onchange="NATIVE.otaPick(this)">' +
       '<div class="row" style="gap:10px;margin-top:14px"><button onclick="document.getElementById(\'otaf\').click()">Elegir archivo</button>' +
@@ -560,8 +624,8 @@
   async function otaFlow(h, name, size) {
     try {
       if (size > 4e6) throw "Archivo demasiado grande.";
-      if (!/<\/body>/i.test(h) || h.indexOf("localStorage") < 0 || !/Mis notas/.test(h))
-        throw "Archivo no válido: no es la app Mis notas.";
+      if (!/<\/body>/i.test(h) || h.indexOf("localStorage") < 0 || !/Kardex|Mis notas/.test(h))
+        throw "Archivo no válido: no es la app Kardex.";
       if (!confirm("¿Instalar «" + name + "» (" + Math.round(size / 1024) + " KB)?\n\nSe guarda una copia previa de los datos y la app se reinicia.")) return;
       try {
         var dk = (typeof CFG === "object" && CFG && CFG.key) || "notas_v3", cur = localStorage.getItem(dk);
@@ -583,7 +647,6 @@
     try { h = await f.text(); } catch (e) { otaMsg("No se pudo leer el archivo.", false); return; }
     otaFlow(h, f.name, f.size);
   };
-  /* HTML recibido desde «Compartir» o «Abrir con» */
   var shBusy = false, shTry = 0, shGot = false;
   async function otaSharedOnce() {
     var SF = pl("SaveFile");
@@ -596,26 +659,25 @@
         shGot = true;
         var nm = r.name || "archivo", t = String(r.html).replace(/^\uFEFF/, "").trimStart();
         if (/\.json$/i.test(nm) || (t.charAt(0) === "{" && !/<html|<!doctype/i.test(t.slice(0, 300)))) {
-          /* copia de respaldo: se restaura con el mismo flujo de «Restaurar copia» */
           if (typeof importData === "function") {
-            /* diagnóstico visible: en Inicio la app no muestra sus propios errores de «Restaurar copia» */
             var jr = null, je = "";
             try { jr = JSON.parse(t); } catch (e) { je = (e && e.message) || String(e); }
             if (!jr) { alert("El respaldo «" + nm + "» llegó dañado o incompleto (recibí " + t.length + " caracteres). " + je.slice(0, 120)); return true; }
             try { importData({ target: { files: [new File([r.html], nm, { type: "application/json" })], value: "" } }); }
             catch (e) { alert("No se pudo abrir la copia de respaldo: " + ((e && e.message) || e)); return true; }
-            setTimeout(function () {
+            var t0 = Date.now();
+            (function esperarPanel() {
               var ov = document.getElementById("ov");
-              if (!ov || ov.style.display === "none")
-                alert("Leí «" + nm + "» (" + t.length + " caracteres, " + ((jr.sems && jr.sems.length) || 0) + " semestre(s)) pero la app no abrió el panel de restaurar. Avísame y lo reviso.");
-            }, 2500);
+              if (ov && ov.style.display !== "none") return;
+              if (Date.now() - t0 < 30000) { setTimeout(esperarPanel, 400); return; }
+              alert("Leí «" + nm + "» (" + t.length + " caracteres, " + ((jr.sems && jr.sems.length) || 0) + " semestre(s)) pero la app no abrió el panel de restaurar. Avísame y lo reviso.");
+            })();
           } else otaMsg("La app aún no está lista; vuelve a abrir el archivo.", false);
         } else otaFlow(r.html, nm, r.html.length);
       }
       return !!(r && r.html);
     } catch (e) { window.MN_SHDBG = "error: " + ((e && e.message) || e); return false; }
   }
-  /* Si Android aún no entregó el archivo (copias grandes, celular lento), se vuelve a preguntar unas veces */
   async function otaShared() {
     if (shBusy) return;
     shBusy = true;
@@ -643,7 +705,6 @@
     } catch (e) { otaMsg("No se pudieron recuperar los datos.", false); }
   };
 
-  /* Vigilante: si la actualización no abre bien, vuelve sola a la de fábrica */
   try {
     if (localStorage.getItem("mn_ota_fail") === "1") {
       localStorage.removeItem("mn_ota_fail");
@@ -664,8 +725,6 @@
   }, 3500);
 
 
-  /* ---------- Barra de estado y fondo de arranque según el tema ---------- */
-  /* Tiempos del arranque (ms desde que abrió la página): cargador listo, app entregada al navegador, app lista, primer dibujo */
   var TM = window.MN_T || {};
   function timing() {
     var p = [];
@@ -696,6 +755,5 @@
   } catch (e) {}
   setTimeout(bars, 300);
 
-  /* Al abrir: ajustar avisos con los datos actuales (sin pedir permiso) */
   setTimeout(function () { reprog(false); }, 1500);
 })();
